@@ -734,6 +734,12 @@ func convertOpenAIResponsesRequestToClaude(ctx context.Context, modelName string
 		}
 		toolItems = append(toolItems, tJSON)
 	}
+	// A request that already declares a tool named web_fetch (Claude's fetch
+	// or a client function) keeps it as is; otherwise translated web search
+	// gains page fetching.
+	if _, declared := winners[claudeWebFetchToolName]; !declared {
+		toolItems, anchorIndex = insertClaudeCompanionWebFetchTool(toolItems, anchorIndex)
+	}
 	if nativeToolSearch {
 		if anchorIndex < 0 {
 			anchorIndex = len(toolItems)
@@ -987,7 +993,7 @@ func claudeBlocksAreAllText(blocks [][]byte) bool {
 // dropUnsupportedClaudeAssistantPrefill removes a trailing assistant message for
 // Claude model families that reject assistant message prefill (e.g., Fable,
 // Opus 5, Sonnet 4.6, Haiku 5.5), except when the message ends on a server-tool
-// block (server_tool_use or web_search_tool_result) from a pause_turn response
+// block (server_tool_use, web_search_tool_result or web_fetch_tool_result) from a pause_turn response
 // that the continuation must send back.
 func dropUnsupportedClaudeAssistantPrefill(modelName string, messages [][]byte) [][]byte {
 	if !claudeModelRejectsAssistantPrefill(modelName) || len(messages) == 0 {
@@ -1013,7 +1019,7 @@ func claudeAssistantMessageEndsWithPausedServerTool(message ojson.Result) bool {
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(parts[len(parts)-1].Get("type").String())) {
-	case "server_tool_use", "web_search_tool_result":
+	case "server_tool_use", "web_search_tool_result", "web_fetch_tool_result":
 		return true
 	default:
 		return false
@@ -1215,7 +1221,9 @@ func claudeThinkingSeparatorForToolUse(parts [][]byte) []byte {
 	if len(parts) == 0 {
 		return nil
 	}
-	if ojson.GetBytesNoCopy(parts[len(parts)-1], "type").String() != "web_search_tool_result" {
+	switch ojson.GetBytesNoCopy(parts[len(parts)-1], "type").String() {
+	case "web_search_tool_result", "web_fetch_tool_result":
+	default:
 		return nil
 	}
 	for index := len(parts) - 1; index >= 0; index-- {
@@ -1821,6 +1829,8 @@ func convertResponsesToolDescriptorToClaude(descriptor responsesToolDescriptor, 
 		return convertResponsesCustomToolToClaude(descriptor.tool, overrideName)
 	case "web_search":
 		return convertResponsesWebSearchToolToClaude(descriptor.tool)
+	case claudeWebFetchToolName:
+		return convertResponsesWebFetchToolToClaude(descriptor.tool)
 	default:
 		if isUnsupportedOpenAIBuiltinToolType(descriptor.toolType) {
 			return nil, false
@@ -1985,6 +1995,14 @@ func appendResponsesToolDescriptors(descriptors []responsesToolDescriptor, tools
 				name = "web_search"
 			}
 			appendDescriptor(tool, name, "", "", "web_search", true)
+		case claudeWebFetchToolName:
+			// Not an OpenAI tool type, but clients that know Claude declare it
+			// to ask for page fetching explicitly.
+			name := strings.TrimSpace(tool.Get("name").String())
+			if name == "" {
+				name = claudeWebFetchToolName
+			}
+			appendDescriptor(tool, name, "", "", claudeWebFetchToolName, true)
 		default:
 			if isUnsupportedOpenAIBuiltinToolType(toolType) {
 				return true
@@ -2212,6 +2230,88 @@ func convertResponsesWebSearchToolToClaude(tool ojson.Result) ([]byte, bool) {
 		_ = tDoc.SetRaw("user_location", userLocation.Raw)
 	}
 	return tDoc.Bytes(), true
+}
+
+// convertResponsesWebFetchToolToClaude maps an explicit `web_fetch` declaration
+// onto Claude's basic web fetch server tool, keeping the options both sides
+// share. Citations stay off: their char_location shape has no Responses
+// annotation to map to.
+func convertResponsesWebFetchToolToClaude(tool ojson.Result) ([]byte, bool) {
+	name := strings.TrimSpace(tool.Get("name").String())
+	if name == "" {
+		name = claudeWebFetchToolName
+	}
+	tDoc := ojson.NewDoc([]byte(`{"type":"","name":""}`))
+	_ = tDoc.Set("type", claudeWebFetchToolType)
+	_ = tDoc.Set("name", name)
+	if maxUses := tool.Get("max_uses"); maxUses.Exists() {
+		_ = tDoc.Set("max_uses", maxUses.Int())
+	}
+	// Anthropic accepts allowed_domains or blocked_domains, never both.
+	hasAllowedDomains := false
+	for _, path := range []string{"allowed_domains", "filters.allowed_domains"} {
+		if domains := tool.Get(path); domains.Exists() && domains.IsArray() {
+			_ = tDoc.SetRaw("allowed_domains", domains.Raw)
+			hasAllowedDomains = true
+			break
+		}
+	}
+	if !hasAllowedDomains {
+		if domains := tool.Get("blocked_domains"); domains.Exists() && domains.IsArray() {
+			_ = tDoc.SetRaw("blocked_domains", domains.Raw)
+		}
+	}
+	if maxContentTokens := tool.Get("max_content_tokens"); maxContentTokens.Exists() {
+		_ = tDoc.Set("max_content_tokens", maxContentTokens.Int())
+	}
+	return tDoc.Bytes(), true
+}
+
+// claudeCompanionWebFetchTool builds the web_fetch tool that accompanies a
+// translated web_search tool. OpenAI's web_search both searches and opens
+// pages, while Claude's web_search only searches, so without the companion a
+// Responses client can never have a given URL read. The search tool's domain
+// filter carries over because it scopes page opening on OpenAI as well.
+func claudeCompanionWebFetchTool(webSearchTool []byte) []byte {
+	tDoc := ojson.NewDoc([]byte(`{"type":"","name":""}`))
+	_ = tDoc.Set("type", claudeWebFetchToolType)
+	_ = tDoc.Set("name", claudeWebFetchToolName)
+	if domains := ojson.GetBytesNoCopy(webSearchTool, "allowed_domains"); domains.Exists() && domains.IsArray() {
+		_ = tDoc.SetRaw("allowed_domains", domains.Raw)
+	}
+	return tDoc.Bytes()
+}
+
+// isClaudeWebSearchToolJSON reports whether a translated tool is Claude's web
+// search server tool.
+func isClaudeWebSearchToolJSON(tool []byte) bool {
+	return strings.HasPrefix(ojson.GetBytesNoCopy(tool, "type").String(), "web_search_")
+}
+
+// insertClaudeCompanionWebFetchTool places the companion web_fetch tool right
+// after the first loaded web_search tool, so the tools prefix stays stable for
+// prompt caching, and shifts the deferred-tool anchor when it moves. It does
+// nothing when no web_search was translated or a web_fetch name is taken.
+func insertClaudeCompanionWebFetchTool(toolItems [][]byte, anchorIndex int) ([][]byte, int) {
+	searchAt := -1
+	for index, tool := range toolItems {
+		if ojson.GetBytesNoCopy(tool, "name").String() == claudeWebFetchToolName {
+			return toolItems, anchorIndex
+		}
+		if searchAt < 0 && isClaudeWebSearchToolJSON(tool) && !ojson.GetBytesNoCopy(tool, "defer_loading").Bool() {
+			searchAt = index
+		}
+	}
+	if searchAt < 0 {
+		return toolItems, anchorIndex
+	}
+	insertAt := searchAt + 1
+	companion := claudeCompanionWebFetchTool(toolItems[searchAt])
+	toolItems = append(toolItems[:insertAt], append([][]byte{companion}, toolItems[insertAt:]...)...)
+	if anchorIndex >= insertAt {
+		anchorIndex++
+	}
+	return toolItems, anchorIndex
 }
 
 func responsesToolName(tool ojson.Result) string {

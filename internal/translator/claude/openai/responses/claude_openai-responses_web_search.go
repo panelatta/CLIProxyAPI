@@ -22,6 +22,19 @@ import (
 const (
 	claudeWebSearchToolName = "web_search"
 
+	// claudeWebFetchToolName is the server tool that opens one URL. Claude splits
+	// what an OpenAI web_search tool does into two tools: web_search finds pages
+	// and web_fetch reads one, so a Responses web_search declaration pairs with
+	// both. Its exchange folds into a web_search_call whose action is open_page,
+	// the shape OpenAI uses for the same step.
+	claudeWebFetchToolName = "web_fetch"
+
+	// claudeWebFetchToolType is the basic web fetch variant. The dynamic
+	// filtering variant (web_fetch_20260209) runs inside code execution, which
+	// Claude subscription OAuth rejects with too_many_requests, so it cannot be
+	// used here.
+	claudeWebFetchToolType = "web_fetch_20250910"
+
 	// responsesWebSearchIDPrefix namespaces the Claude server_tool_use id inside
 	// the Responses item id, mirroring the fc_/ctc_ prefixes used for tool calls
 	// so the original id can be recovered on replay.
@@ -113,6 +126,102 @@ func buildResponsesWebSearchCallItemWithStatus(claudeToolUseID, query, status st
 	return itemDoc.Bytes()
 }
 
+// claudeWebFetchURL extracts the URL from a Claude web_fetch server_tool_use
+// input, accepting either the accumulated streaming JSON or a parsed object.
+func claudeWebFetchURL(input string) string {
+	if input == "" {
+		return ""
+	}
+	return strings.TrimSpace(ojson.Get(input, "url").String())
+}
+
+// claudeWebFetchResultToResponses carries the content of a Claude
+// `web_fetch_tool_result` block (a web_fetch_result or a
+// web_fetch_tool_result_error object) verbatim into the Responses item, so a
+// client that replays the item restores the page the model read.
+func claudeWebFetchResultToResponses(content ojson.Result) []byte {
+	if !content.IsObject() {
+		return nil
+	}
+	return []byte(content.Raw)
+}
+
+// claudeServerToolResultToResponses converts the content of a Claude
+// web_search_tool_result or web_fetch_tool_result block into the Responses
+// `results` value.
+func claudeServerToolResultToResponses(blockType string, content ojson.Result) []byte {
+	if blockType == "web_fetch_tool_result" {
+		return claudeWebFetchResultToResponses(content)
+	}
+	return claudeWebSearchResultsToResponses(content)
+}
+
+// buildResponsesWebFetchCallItemWithStatus renders the Responses item that
+// stands for one Claude server-side page fetch. results may be nil when the
+// upstream turn ended before the result block arrived.
+func buildResponsesWebFetchCallItemWithStatus(claudeToolUseID, url, status string, results []byte) []byte {
+	if status == "" {
+		status = "completed"
+	}
+	itemDoc := ojson.NewDocString(`{"id":"","type":"web_search_call","status":"completed","action":{"type":"open_page","url":""}}`)
+	_ = itemDoc.Set("id", responsesWebSearchCallID(claudeToolUseID))
+	_ = itemDoc.Set("status", status)
+	_ = itemDoc.Set("action.url", url)
+	if len(results) > 0 {
+		_ = itemDoc.SetRawBytes("results", results)
+	}
+	return itemDoc.Bytes()
+}
+
+// isClaudeWebFetchResultContent reports whether a Responses `results` value is
+// the content of a Claude web_fetch_tool_result block.
+func isClaudeWebFetchResultContent(results ojson.Result) bool {
+	if !results.IsObject() {
+		return false
+	}
+	switch results.Get("type").String() {
+	case "web_fetch_result", "web_fetch_tool_result_error":
+		return true
+	default:
+		return false
+	}
+}
+
+// responsesWebSearchCallIsWebFetch reports whether a Responses web_search_call
+// replays as a Claude web_fetch. Opening a page is what web_fetch does, so every
+// open_page item qualifies: the ones this translator produced (with or without
+// the fetched content, which clients such as Codex drop) and native OpenAI ones.
+func responsesWebSearchCallIsWebFetch(item ojson.Result) bool {
+	return item.Get("action.type").String() == "open_page"
+}
+
+// convertResponsesWebFetchCallToClaudeBlocks rebuilds the Claude web_fetch
+// block pair. Fetched content is plain text that Anthropic does not verify, so
+// when the client dropped it the result is replayed as an `unavailable` error
+// instead of dropping the pair, which keeps the turn's shape intact.
+func convertResponsesWebFetchCallToClaudeBlocks(item ojson.Result, toolUseID, fallbackURL string, withResult bool) [][]byte {
+	useDoc := ojson.NewDocString(`{"type":"server_tool_use","id":"","name":"","input":{}}`)
+	_ = useDoc.Set("id", toolUseID)
+	_ = useDoc.Set("name", claudeWebFetchToolName)
+	url := strings.TrimSpace(item.Get("action.url").String())
+	if url == "" {
+		url = fallbackURL
+	}
+	if url != "" {
+		_ = useDoc.Set("input.url", url)
+	}
+	if !withResult {
+		return [][]byte{useDoc.Bytes()}
+	}
+
+	resultDoc := ojson.NewDocString(`{"type":"web_fetch_tool_result","tool_use_id":"","content":{"type":"web_fetch_tool_result_error","error_code":"unavailable"}}`)
+	_ = resultDoc.Set("tool_use_id", toolUseID)
+	if results := item.Get("results"); isClaudeWebFetchResultContent(results) {
+		_ = resultDoc.SetRaw("content", results.Raw)
+	}
+	return [][]byte{useDoc.Bytes(), resultDoc.Bytes()}
+}
+
 type webSearchResultLookupContextKey struct{}
 
 // WithWebSearchResultLookup attaches a request-scoped lookup that restores
@@ -161,6 +270,9 @@ func convertResponsesWebSearchCallToClaudeBlocksWithContext(ctx context.Context,
 	toolUseID := claudeWebSearchToolUseID(strings.TrimSpace(item.Get("id").String()))
 	if toolUseID == "" {
 		return nil
+	}
+	if responsesWebSearchCallIsWebFetch(item) {
+		return convertResponsesWebFetchCallToClaudeBlocks(item, toolUseID, fallbackQuery, withResult)
 	}
 
 	useDoc := ojson.NewDocString(`{"type":"server_tool_use","id":"","name":"","input":{}}`)

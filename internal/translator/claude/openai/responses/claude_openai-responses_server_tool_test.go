@@ -379,16 +379,20 @@ func TestWebSearchResultWithoutMatchingUseKeepsContinuationResult(t *testing.T) 
 // action with a url instead of a query; both shapes reach this translator when a
 // session started on an OpenAI provider is resumed against Claude.
 func TestWebSearchCallQueryAcceptsNativeOpenAIActionShapes(t *testing.T) {
-	for _, tc := range []struct{ name, action, want string }{
-		{"search with query", `{"type":"search","query":"go release","queries":["go release"]}`, "go release"},
-		{"search with only queries", `{"type":"search","queries":["go release"]}`, "go release"},
-		{"open_page falls back to the url", `{"type":"open_page","url":"https://go.dev/dl"}`, "https://go.dev/dl"},
+	for _, tc := range []struct{ name, action, wantName, wantPath, want string }{
+		{"search with query", `{"type":"search","query":"go release","queries":["go release"]}`, "web_search", "input.query", "go release"},
+		{"search with only queries", `{"type":"search","queries":["go release"]}`, "web_search", "input.query", "go release"},
+		{"open_page replays as web_fetch", `{"type":"open_page","url":"https://go.dev/dl"}`, "web_fetch", "input.url", "https://go.dev/dl"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := responsesRequestFromItems(`{"type":"web_search_call","id":"ws_srvtoolu_1","status":"completed","action":` + tc.action + `}`)
 			out, _ := ConvertOpenAIResponsesRequestToClaude("claude-test", raw, false)
-			if got := ojson.GetBytesNoCopy(out, "messages.0.content.0.input.query").String(); got != tc.want {
-				t.Fatalf("input.query = %q, want %q", got, tc.want)
+			use := ojson.GetBytesNoCopy(out, "messages.0.content.0")
+			if got := use.Get("name").String(); got != tc.wantName {
+				t.Fatalf("server_tool_use name = %q, want %q", got, tc.wantName)
+			}
+			if got := use.Get(tc.wantPath).String(); got != tc.want {
+				t.Fatalf("%s = %q, want %q", tc.wantPath, got, tc.want)
 			}
 		})
 	}

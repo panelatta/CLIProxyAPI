@@ -67,7 +67,8 @@ type claudeToResponsesState struct {
 	ReasoningIndex      int
 	ReasoningItems      []claudeResponsesReasoningItem
 	// server-side web search state: a Claude server_tool_use block and its
-	// web_search_tool_result block fold into one Responses web_search_call item.
+	// web_search_tool_result (or web_fetch_tool_result) block fold into one
+	// Responses web_search_call item.
 	WebSearchByBlock  map[int]*claudeResponsesWebSearchItem
 	WebSearchByToolID map[string]*claudeResponsesWebSearchItem
 	WebSearchItems    []*claudeResponsesWebSearchItem
@@ -85,10 +86,27 @@ type claudeResponsesWebSearchItem struct {
 	Results     []byte
 	Emitted     bool
 	Status      string
+	// Fetch marks a web_fetch exchange, rendered as an open_page action.
+	Fetch bool
 }
 
 func (item *claudeResponsesWebSearchItem) render() []byte {
+	if item.Fetch {
+		return buildResponsesWebFetchCallItemWithStatus(item.ToolUseID, claudeWebFetchURL(item.InputBuf.String()), item.Status, item.Results)
+	}
 	return buildResponsesWebSearchCallItemWithStatus(item.ToolUseID, claudeWebSearchQuery(item.InputBuf.String()), item.Status, item.Results)
+}
+
+// addedEvent renders the output_item.added event that opens the item.
+func (item *claudeResponsesWebSearchItem) addedEvent(sequenceNumber int) []byte {
+	addedDoc := ojson.NewDocString(`{"type":"response.output_item.added","sequence_number":0,"output_index":0,"item":{"id":"","type":"web_search_call","status":"in_progress","action":{"type":"search","query":""}}}`)
+	if item.Fetch {
+		addedDoc = ojson.NewDocString(`{"type":"response.output_item.added","sequence_number":0,"output_index":0,"item":{"id":"","type":"web_search_call","status":"in_progress","action":{"type":"open_page","url":""}}}`)
+	}
+	_ = addedDoc.Set("sequence_number", sequenceNumber)
+	_ = addedDoc.Set("output_index", item.OutputIndex)
+	_ = addedDoc.Set("item.id", responsesWebSearchCallID(item.ToolUseID))
+	return emitEvent("response.output_item.added", addedDoc.Bytes())
 }
 
 type claudeResponsesMessageItem struct {
@@ -1142,38 +1160,35 @@ func ConvertClaudeResponseToOpenAIResponses(ctx context.Context, modelName strin
 			out = append(out, st.emitFuncItem(idx, false, nextSeq)...)
 			out = append(out, st.emitPendingFuncArgs(idx, nextSeq)...)
 		} else if typ == "server_tool_use" {
-			if name := cb.Get("name").String(); name != claudeWebSearchToolName {
-				// Reachability guard: only web_search can be enabled on Claude by
-				// this translator, so anything else means a new upstream tool.
+			if name := cb.Get("name").String(); name != claudeWebSearchToolName && name != claudeWebFetchToolName {
+				// Reachability guard: only web_search and web_fetch can be enabled
+				// on Claude by this translator, so anything else means a new
+				// upstream tool.
 				log.Debugf("claude->responses: unmapped server_tool_use %q at block %d", name, idx)
 			} else {
 				item := st.startWebSearch(idx, strings.Clone(cb.Get("id").String()))
-				addedDoc := ojson.NewDocString(`{"type":"response.output_item.added","sequence_number":0,"output_index":0,"item":{"id":"","type":"web_search_call","status":"in_progress","action":{"type":"search","query":""}}}`)
-				_ = addedDoc.Set("sequence_number", nextSeq())
-				_ = addedDoc.Set("output_index", item.OutputIndex)
-				_ = addedDoc.Set("item.id", responsesWebSearchCallID(item.ToolUseID))
-				out = append(out, emitEvent("response.output_item.added", addedDoc.Bytes()))
+				item.Fetch = name == claudeWebFetchToolName
+				out = append(out, item.addedEvent(nextSeq()))
 			}
-		} else if typ == "web_search_tool_result" {
+		} else if typ == "web_search_tool_result" || typ == "web_fetch_tool_result" {
 			// A result block carries its full content up front and has no deltas.
 			// Results are stored here and the item is closed when the next block
 			// starts or at message_stop so the final stop_reason is respected.
+			fetch := typ == "web_fetch_tool_result"
+			results := claudeServerToolResultToResponses(typ, cb.Get("content"))
 			toolUseID := strings.Clone(cb.Get("tool_use_id").String())
 			if item := st.WebSearchByToolID[toolUseID]; item != nil {
-				item.Results = claudeWebSearchResultsToResponses(cb.Get("content"))
+				item.Results = results
 			} else if toolUseID != "" {
 				// A continuation after pause_turn delivers the result of a search
 				// whose server_tool_use arrived in the previous response. Surface it
 				// under the same id so the client keeps the result in its history.
 				item := st.startWebSearch(idx, toolUseID)
-				item.Results = claudeWebSearchResultsToResponses(cb.Get("content"))
-				addedDoc := ojson.NewDocString(`{"type":"response.output_item.added","sequence_number":0,"output_index":0,"item":{"id":"","type":"web_search_call","status":"in_progress","action":{"type":"search","query":""}}}`)
-				_ = addedDoc.Set("sequence_number", nextSeq())
-				_ = addedDoc.Set("output_index", item.OutputIndex)
-				_ = addedDoc.Set("item.id", responsesWebSearchCallID(item.ToolUseID))
-				out = append(out, emitEvent("response.output_item.added", addedDoc.Bytes()))
+				item.Fetch = fetch
+				item.Results = results
+				out = append(out, item.addedEvent(nextSeq()))
 			} else {
-				log.Debugf("claude->responses: web_search_tool_result without matching server_tool_use at block %d", idx)
+				log.Debugf("claude->responses: %s without matching server_tool_use at block %d", typ, idx)
 			}
 		} else if typ == "thinking" || typ == "redacted_thinking" {
 			// start reasoning item
@@ -1520,6 +1535,7 @@ func ConvertClaudeResponseToOpenAIResponsesNonStream(ctx context.Context, modelN
 		args          strings.Builder
 		inputSnapshot string
 		results       []byte
+		fetch         bool
 	}
 
 	blockToItem := make(map[int]*nonStreamOutputItem)
@@ -1660,7 +1676,7 @@ func ConvertClaudeResponseToOpenAIResponsesNonStream(ctx context.Context, modelN
 				}
 			case "server_tool_use":
 				name := cb.Get("name").String()
-				if name != claudeWebSearchToolName {
+				if name != claudeWebSearchToolName && name != claudeWebFetchToolName {
 					log.Debugf("claude->responses: unmapped server_tool_use %q at block %d", name, idx)
 					continue
 				}
@@ -1668,23 +1684,28 @@ func ConvertClaudeResponseToOpenAIResponsesNonStream(ctx context.Context, modelN
 				item := newOutputItem("web_search_call", idx)
 				item.id = responsesWebSearchCallID(toolUseID)
 				item.callID = toolUseID
+				item.fetch = name == claudeWebFetchToolName
 				webSearchByToolID[toolUseID] = item
 				// Streaming announces an empty input and fills it through
-				// input_json_delta; only seed when the query is already present.
-				if input := cb.Get("input"); input.IsObject() && claudeWebSearchQuery(input.Raw) != "" {
+				// input_json_delta; only seed when the query or URL is already
+				// present.
+				if input := cb.Get("input"); input.IsObject() && (claudeWebSearchQuery(input.Raw) != "" || claudeWebFetchURL(input.Raw) != "") {
 					item.args.WriteString(input.Raw)
 				}
-			case "web_search_tool_result":
+			case "web_search_tool_result", "web_fetch_tool_result":
+				fetch := typ == "web_fetch_tool_result"
+				results := claudeServerToolResultToResponses(typ, cb.Get("content"))
 				toolUseID := cb.Get("tool_use_id").String()
 				if item := webSearchByToolID[toolUseID]; item != nil {
-					item.results = claudeWebSearchResultsToResponses(cb.Get("content"))
+					item.results = results
 				} else if toolUseID != "" {
 					// Continuation after pause_turn: the search started in the
 					// previous response; keep its result under the same id.
 					item := newOutputItem("web_search_call", idx)
 					item.id = responsesWebSearchCallID(toolUseID)
 					item.callID = toolUseID
-					item.results = claudeWebSearchResultsToResponses(cb.Get("content"))
+					item.fetch = fetch
+					item.results = results
 					webSearchByToolID[toolUseID] = item
 				} else {
 					log.Debugf("claude->responses: web_search_tool_result without matching server_tool_use at block %d", idx)
@@ -1807,7 +1828,12 @@ func ConvertClaudeResponseToOpenAIResponsesNonStream(ctx context.Context, modelN
 			_ = itemDoc.SetRawBytes("summary", translatorcommon.JoinRawArray([][]byte{summary}))
 			item = itemDoc.Bytes()
 		case "web_search_call":
-			item = buildResponsesWebSearchCallItemWithStatus(outputItem.callID, claudeWebSearchQuery(outputItem.args.String()), claudeResponsesWebSearchStatus(stopReason, itemStatus, len(outputItem.results) > 0), outputItem.results)
+			status := claudeResponsesWebSearchStatus(stopReason, itemStatus, len(outputItem.results) > 0)
+			if outputItem.fetch {
+				item = buildResponsesWebFetchCallItemWithStatus(outputItem.callID, claudeWebFetchURL(outputItem.args.String()), status, outputItem.results)
+			} else {
+				item = buildResponsesWebSearchCallItemWithStatus(outputItem.callID, claudeWebSearchQuery(outputItem.args.String()), status, outputItem.results)
+			}
 		case "message":
 			itemDoc := ojson.NewDocString(`{"id":"","type":"message","status":"completed","content":[{"type":"output_text","annotations":[],"logprobs":[],"text":""}],"role":"assistant"}`)
 			_ = itemDoc.Set("id", outputItem.id)
