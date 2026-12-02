@@ -542,6 +542,15 @@ upstream:
     # than cooling down the entire credential across all sibling models.
     # Default: false
     model-level-cooling: false
+    # The ChatGPT backend routes requests by their session/prompt-cache key and may keep
+    # answering server_is_overloaded for one key while other keys are served. By default a
+    # conversation refused this way is moved to a fresh upstream key: the attempt is retried
+    # once on the new key when the overload arrives before the stream starts (needs
+    # stream-bootstrap-buffering), and an in-stream overload skips the model cooldown unless
+    # another key of the same model was refused within the last 5 minutes.
+    # Set to true to keep every conversation on its derived key.
+    # Default: false
+    disable-overload-key-rotation: false
 
   claude:
     # When true, scope quota cooldowns to the requested model rather than cooling down

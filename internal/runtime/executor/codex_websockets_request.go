@@ -67,6 +67,7 @@ func applyCodexPromptCacheHeadersWithContextDoc(ctx context.Context, from sdktra
 	if cache.ID == "" {
 		cache.ID = helps.ProviderSessionUUID("codex", req.Metadata)
 	}
+	cache.ID = codexResolveOverloadRotatedKey(ctx, cache.ID)
 
 	changed := false
 	if cache.ID != "" {

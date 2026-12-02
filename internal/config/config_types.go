@@ -345,6 +345,11 @@ type CodexConfig struct {
 	// ModelLevelCooling scopes Codex usage_limit_reached quota cooldowns to the requested model
 	// rather than cooling down the entire credential across all sibling models.
 	ModelLevelCooling bool `yaml:"model-level-cooling" json:"model-level-cooling"`
+	// DisableOverloadKeyRotation turns off moving a conversation to a fresh upstream
+	// session/prompt-cache key after server_is_overloaded. When enabled (the default),
+	// a sticky overload is retried once on the new key before the stream starts and,
+	// unless another key of the same model was refused within minutes, skips cooldown.
+	DisableOverloadKeyRotation bool `yaml:"disable-overload-key-rotation" json:"disable-overload-key-rotation"`
 	// LiveMediaRelay terminates and relays Codex Live WebRTC media in this process.
 	LiveMediaRelay CodexLiveMediaRelayConfig `yaml:"live-media-relay" json:"live-media-relay"`
 	// ResponseSteering enables full-duplex Codex WebSockets, bound to one

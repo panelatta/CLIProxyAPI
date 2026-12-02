@@ -94,6 +94,7 @@ func buildV8Paths() []configPath {
 		{"codex.stream-bootstrap-timeout", "upstream.codex.stream-bootstrap-timeout"},
 		{"codex.orphan-delegation-compatibility", "upstream.codex.orphan-delegation-compatibility"},
 		{"codex.model-level-cooling", "upstream.codex.model-level-cooling"},
+		{"codex.disable-overload-key-rotation", "upstream.codex.disable-overload-key-rotation"},
 		{"codex.response-steering", "upstream.codex.response-steering"},
 		{"codex.upstream-request-compression", "upstream.codex.upstream-request-compression"},
 		{"codex.upstream-request-compression-min-bytes", "upstream.codex.upstream-request-compression-min-bytes"},

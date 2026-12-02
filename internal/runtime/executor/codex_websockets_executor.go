@@ -90,6 +90,11 @@ func (e *CodexAutoExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth
 	if cliproxyexecutor.RequiredUpstreamWebsocket(ctx) {
 		return cliproxyexecutor.Response{}, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
 	}
+	if codexOverloadKeyRotationEligible(ctx, e.httpExec.cfg, auth, req) {
+		return executeWithOverloadKeyRotation(ctx, codexOverloadModel(req), func(attemptCtx context.Context) (cliproxyexecutor.Response, error) {
+			return e.httpExec.Execute(attemptCtx, auth, req, opts)
+		})
+	}
 	return e.httpExec.Execute(ctx, auth, req, opts)
 }
 
@@ -97,6 +102,15 @@ func (e *CodexAutoExecutor) ExecuteStream(ctx context.Context, auth *cliproxyaut
 	if e == nil || e.httpExec == nil || e.wsExec == nil {
 		return nil, fmt.Errorf("codex auto executor: executor is nil")
 	}
+	if codexOverloadKeyRotationEligible(ctx, e.httpExec.cfg, auth, req) {
+		return executeStreamWithOverloadKeyRotation(ctx, codexOverloadModel(req), func(attemptCtx context.Context) (*cliproxyexecutor.StreamResult, error) {
+			return e.executeStreamOnce(attemptCtx, auth, req, opts)
+		})
+	}
+	return e.executeStreamOnce(ctx, auth, req, opts)
+}
+
+func (e *CodexAutoExecutor) executeStreamOnce(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (*cliproxyexecutor.StreamResult, error) {
 	if codexWebsocketsEnabled(auth) {
 		result, err := e.wsExec.ExecuteStream(ctx, auth, req, opts)
 		if err == nil {
