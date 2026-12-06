@@ -984,6 +984,8 @@ func checkSystemInstructionsWithSigningModeAtDoc(
 			systemBlocks = append(systemBlocks, buildForwardedSystemBlock(block.Text, block, isExplicit))
 		}
 		_ = doc.SetRawBytes("system", []byte("["+strings.Join(systemBlocks, ",")+"]"))
+	} else if claudeMidConversationSystemMessagesWouldTrailDoc(doc) {
+		prependClaudeSystemReminderBlocksToFirstUserMessageDoc(doc, forwardedSystemBlocks, isExplicit)
 	} else {
 		insertClaudeMidConversationSystemBlocksDoc(doc, forwardedSystemBlocks, isExplicit)
 	}
@@ -1053,6 +1055,10 @@ func relocateClaudeSystemPromptForCountTokensWithPolicyDoc(doc *ojson.Doc, stric
 			blocks = append(blocks, buildForwardedSystemBlock(block.Text, block, isExplicit))
 		}
 		_ = doc.SetRawBytes("system", []byte("["+strings.Join(blocks, ",")+"]"))
+		return true
+	}
+	if claudeMidConversationSystemMessagesWouldTrailDoc(doc) {
+		prependClaudeSystemReminderBlocksToFirstUserMessageDoc(doc, forwardedSystemBlocks, isExplicit)
 		return true
 	}
 	insertClaudeMidConversationSystemBlocksDoc(doc, forwardedSystemBlocks, isExplicit)
@@ -1455,6 +1461,49 @@ func claudeMidConversationSystemMessagesAtEndDoc(doc *ojson.Doc) bool {
 	messageBlocks := messages.Array()
 	insertAt := claudeLeadingUserRunEnd(messageBlocks, firstUserIdx)
 	return insertAt == len(messageBlocks) || insertAt > firstUserIdx+1
+}
+
+// claudeMidConversationSystemMessagesWouldTrailDoc reports whether
+// insertClaudeMidConversationSystemBlocksDoc would leave the caller's system
+// turns as the final messages, i.e. nothing but user turns (and directive-only
+// system turns) precede the end of the conversation. This is the shape of
+// every single-turn request with a system prompt.
+//
+// Opus 5.5 handles a trailing {"role":"system"} turn badly. Measured through
+// CPA with a Claude OAuth credential on 2026-12-06 with one long caller prompt
+// and the same single user message: when the prompt became the last message
+// ([user, system]), 11 of 53 replies skipped thinking and opened with a text
+// block that continued the user's message, leaked reasoning, or was cut off by
+// stop_reason "refusal" a few tokens in. With the prompt as a turn followed by
+// an assistant turn ([user, system, assistant, user]) 0 of 32 did, and with no
+// top-level prompt (folded into the user message, sent as a <system-reminder>
+// in it, or absent) 0 of 48 did.
+//
+// Callers that may keep the prompt top-level (non-OAuth) already do so for this
+// shape via claudeMidConversationSystemMessagesAtEndDoc. OAuth cannot (#6432),
+// so it uses the <system-reminder> placement that legacy models use.
+//
+// It only reports true when the first user turn can carry the reminders
+// (string or block content); otherwise the caller falls back to the system
+// turn rather than dropping the prompt.
+func claudeMidConversationSystemMessagesWouldTrailDoc(doc *ojson.Doc) bool {
+	if doc == nil {
+		return false
+	}
+	firstUserIdx := firstClaudeUserMessageIndexDoc(doc)
+	if firstUserIdx < 0 {
+		return false
+	}
+	messages := doc.Get("messages")
+	if !messages.IsArray() {
+		return false
+	}
+	messageBlocks := messages.Array()
+	if claudeLeadingUserRunEnd(messageBlocks, firstUserIdx) != len(messageBlocks) {
+		return false
+	}
+	content := messageBlocks[firstUserIdx].Get("content")
+	return content.Type == ojson.String || content.IsArray()
 }
 
 func insertClaudeMidConversationSystemMessages(payload []byte, texts []string) []byte {

@@ -74,14 +74,18 @@ func TestClaudeSystemPlacement_EffortDirectivePolicies(t *testing.T) {
 					if got := ojson.GetBytes(test.out, "messages.1").Raw; got != ojson.GetBytes(payload, "messages.1").Raw {
 						t.Fatalf("caller effort directive changed or moved: %s", test.out)
 					}
-					wantMessages := int64(4)
+					// The caller's turns end the conversation, so a relocated system
+					// turn would be the last message; it goes into the first user
+					// turn as a <system-reminder> instead.
+					wantMessages := int64(3)
 					if keepTopLevel {
-						wantMessages = 3
 						if !bytes.Contains([]byte(ojson.GetBytes(test.out, "system").Raw), []byte("caller guidance")) {
 							t.Fatalf("caller guidance missing from top-level system: %s", test.out)
 						}
 					} else {
-						assertClaudeMidConversationSystemMessage(t, test.out, 3, "caller guidance", "")
+						if !claudeFirstUserHasCallerReminder(test.out, "caller guidance") {
+							t.Fatalf("caller guidance missing from first user reminders: %s", test.out)
+						}
 						if bytes.Contains([]byte(ojson.GetBytes(test.out, "system").Raw), []byte("caller guidance")) {
 							t.Fatalf("relocated caller guidance remains in top-level system: %s", test.out)
 						}
@@ -168,15 +172,25 @@ func TestClaudeExecutor_EffortDirectiveAfterCompaction(t *testing.T) {
 			if got := ojson.GetBytes(upstream.body, "messages.1").Raw; got != ojson.GetBytes(payload, "messages.1").Raw {
 				t.Fatalf("caller effort directive changed or moved on the wire: %s", upstream.body)
 			}
-			if got := ojson.GetBytes(upstream.body, "messages.#.role").Raw; got != `["user","system","user","system"]` {
-				t.Fatalf("wire roles = %s, want [user, directive, user, caller system]: %s", got, upstream.body)
+			if got := ojson.GetBytes(upstream.body, "messages.#.role").Raw; got != `["user","system","user"]` {
+				t.Fatalf("wire roles = %s, want [user, directive, user] without a trailing system turn: %s", got, upstream.body)
 			}
-			if got := ojson.GetBytes(upstream.body, "messages.3.content.0.text").String(); got != "caller guidance" {
-				t.Fatalf("caller guidance missing from trailing system message: %s", upstream.body)
+			if !claudeFirstUserHasCallerReminder(upstream.body, "caller guidance") {
+				t.Fatalf("caller guidance missing from first user reminders: %s", upstream.body)
 			}
 			if bytes.Contains([]byte(ojson.GetBytes(upstream.body, "system").Raw), []byte("caller guidance")) {
 				t.Fatalf("OAuth caller guidance must not remain in top-level system: %s", upstream.body)
 			}
 		})
 	}
+}
+
+func claudeFirstUserHasCallerReminder(body []byte, text string) bool {
+	want := claudeCallerSystemReminder(text)
+	for _, block := range ojson.GetBytes(body, "messages.0.content").Array() {
+		if block.Get("type").String() == "text" && block.Get("text").String() == want {
+			return true
+		}
+	}
+	return false
 }

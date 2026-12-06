@@ -946,13 +946,13 @@ func TestClaudeExecutor_CountTokensUpstream_OAuthRelocatesAffectedSystemPrompts(
 		name          string
 		messages      string
 		wantMessages  int64
-		wantSystemIdx int
+		wantSystemIdx int // -1: relocated as a <system-reminder> in the first user turn
 	}{
 		{
 			name:          "single user",
 			messages:      `[{"role":"user","content":"request"}]`,
-			wantMessages:  2,
-			wantSystemIdx: 1,
+			wantMessages:  1,
+			wantSystemIdx: -1,
 		},
 		{
 			name:          "leading user run",
@@ -963,8 +963,8 @@ func TestClaudeExecutor_CountTokensUpstream_OAuthRelocatesAffectedSystemPrompts(
 		{
 			name:          "trailing user run",
 			messages:      `[{"role":"user","content":"first"},{"role":"user","content":"second"}]`,
-			wantMessages:  3,
-			wantSystemIdx: 2,
+			wantMessages:  2,
+			wantSystemIdx: -1,
 		},
 	}
 
@@ -1006,6 +1006,15 @@ func TestClaudeExecutor_CountTokensUpstream_OAuthRelocatesAffectedSystemPrompts(
 			}
 			if got := ojson.GetBytes(seenBody, "messages.#").Int(); got != test.wantMessages {
 				t.Fatalf("message count = %d, want %d: %s", got, test.wantMessages, seenBody)
+			}
+			if test.wantSystemIdx < 0 {
+				if got := ojson.GetBytes(seenBody, "messages.#.role").Raw; strings.Contains(got, "system") {
+					t.Fatalf("roles = %s, want no system turn: %s", got, seenBody)
+				}
+				if got := ojson.GetBytes(seenBody, "messages.0.content.0.text").String(); got != claudeCallerSystemReminder("caller guidance") {
+					t.Fatalf("messages.0.content.0.text = %q, want caller reminder: %s", got, seenBody)
+				}
+				return
 			}
 			messagePath := fmt.Sprintf("messages.%d", test.wantSystemIdx)
 			if got := ojson.GetBytes(seenBody, messagePath+".role").String(); got != "system" {

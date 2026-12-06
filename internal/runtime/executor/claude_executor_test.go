@@ -4909,17 +4909,56 @@ func TestCheckSystemInstructionsWithMode_TerminalUserRunKeepsSystemTopLevel(t *t
 	}
 }
 
-func TestCheckSystemInstructionsWithMode_SingleTerminalUserRelocatesSystemToMessage(t *testing.T) {
+// A relocated system turn must never be the last message: Opus 5.5 then often
+// skips thinking and continues the user's text. Without the top-level option the
+// caller prompt becomes a <system-reminder> in the first user turn instead.
+func TestCheckSystemInstructionsWithMode_SingleTerminalUserUsesSystemReminder(t *testing.T) {
 	payload := []byte(`{"model":"claude-opus-5","system":[` +
 		`{"type":"text","text":"caller guidance"}],` +
 		`"messages":[{"role":"user","content":"request"}]}`)
 
 	out := checkSystemInstructionsWithMode(payload, false)
+	assertClaudeLegacySystemReminderLayout(t, out, "caller guidance", "request", "")
+}
+
+func TestCheckSystemInstructionsWithMode_TerminalUserRunUsesSystemReminders(t *testing.T) {
+	payload := []byte(`{"model":"claude-opus-5-5","system":[` +
+		`{"type":"text","text":"first guidance"},` +
+		`{"type":"text","text":"second guidance"}],` +
+		`"messages":[{"role":"user","content":[{"type":"text","text":"first"}]},{"role":"user","content":"second"}]}`)
+
+	out := checkSystemInstructionsWithMode(payload, false)
 	if got := ojson.GetBytes(out, "system.#").Int(); got != 2 {
 		t.Fatalf("top-level system block count = %d, want 2 Claude Code blocks: %s", got, out)
 	}
+	if got := ojson.GetBytes(out, "messages.#.role").Raw; got != `["user","user"]` {
+		t.Fatalf("roles = %s, want the caller's two user turns only: %s", got, out)
+	}
+	content := ojson.GetBytes(out, "messages.0.content").Array()
+	if len(content) != 4 {
+		t.Fatalf("first user content has %d blocks, want currentDate, two reminders and user text: %s", len(content), out)
+	}
+	assertClaudeCodeCurrentDateBlock(t, content[0])
+	for idx, want := range []string{"first guidance", "second guidance"} {
+		if got := content[idx+1].Get("text").String(); got != claudeCallerSystemReminder(want) {
+			t.Fatalf("reminder %d = %q, want %q", idx, got, claudeCallerSystemReminder(want))
+		}
+	}
+	assertEphemeralUserTextBlock(t, content[3], "first", "")
+	if got := ojson.GetBytes(out, "messages.1.content").String(); got != "second" {
+		t.Fatalf("second user turn changed: %s", out)
+	}
+}
+
+func TestCheckSystemInstructionsWithMode_UnsupportedFirstUserContentKeepsSystemTurn(t *testing.T) {
+	// Object content cannot take reminder blocks, so the prompt must still be
+	// delivered as a system turn rather than silently dropped.
+	payload := []byte(`{"model":"claude-opus-5-5","system":"caller guidance",` +
+		`"messages":[{"role":"user","content":{"type":"text","text":"request"}}]}`)
+
+	out := checkSystemInstructionsWithMode(payload, false)
 	if got := ojson.GetBytes(out, "messages.#").Int(); got != 2 {
-		t.Fatalf("message count = %d, want user and relocated system turns: %s", got, out)
+		t.Fatalf("message count = %d, want user and system turns: %s", got, out)
 	}
 	assertClaudeMidConversationSystemMessage(t, out, 1, "caller guidance", "")
 }
@@ -5000,7 +5039,7 @@ func TestRelocateClaudeSystemPromptForCountTokens_TerminalUserRunKeepsSystemTopL
 	}
 }
 
-func TestRelocateClaudeSystemPromptForCountTokens_SingleTerminalUserRelocatesSystemToMessage(t *testing.T) {
+func TestRelocateClaudeSystemPromptForCountTokens_SingleTerminalUserUsesSystemReminder(t *testing.T) {
 	payload := []byte(`{"model":"claude-opus-5","system":[` +
 		`{"type":"text","text":"caller guidance"}],` +
 		`"messages":[{"role":"user","content":"request"}]}`)
@@ -5009,10 +5048,19 @@ func TestRelocateClaudeSystemPromptForCountTokens_SingleTerminalUserRelocatesSys
 	if ojson.GetBytes(out, "system").Exists() {
 		t.Fatalf("top-level system field should be removed: %s", out)
 	}
-	if got := ojson.GetBytes(out, "messages.#").Int(); got != 2 {
-		t.Fatalf("message count = %d, want user and relocated system turns: %s", got, out)
+	if got := ojson.GetBytes(out, "messages.#").Int(); got != 1 {
+		t.Fatalf("message count = %d, want only the user turn: %s", got, out)
 	}
-	assertClaudeMidConversationSystemMessage(t, out, 1, "caller guidance", "")
+	content := ojson.GetBytes(out, "messages.0.content").Array()
+	if len(content) != 2 {
+		t.Fatalf("user content has %d blocks, want reminder and user text: %s", len(content), out)
+	}
+	if got := content[0].Get("text").String(); got != claudeCallerSystemReminder("caller guidance") {
+		t.Fatalf("caller reminder = %q", got)
+	}
+	if got := content[1].Get("text").String(); got != "request" {
+		t.Fatalf("user text = %q, want request", got)
+	}
 }
 
 func TestRelocateClaudeSystemPromptForCountTokens_LeadingUserRunRelocatesSystemAfterAssistantTurn(t *testing.T) {
@@ -8957,19 +9005,8 @@ func TestClaudeExecutor_ExecuteOAuthCustomToolMCPAliasRoundTrip(t *testing.T) {
 	if got := ojson.GetBytes(upstreamBody, "system.1.text").String(); got != claudeCodeCLIIdentity {
 		t.Fatalf("Messages system.1.text = %q, want official CLI identity", got)
 	}
-	if got := ojson.GetBytes(upstreamBody, "system.#").Int(); got != 2 {
-		t.Fatalf("Messages top-level system block count = %d, want 2 Claude Code blocks", got)
-	}
-	content := ojson.GetBytes(upstreamBody, "messages.0.content").Array()
-	if len(content) != 2 {
-		t.Fatalf("Messages first user content has %d blocks, want currentDate and user text", len(content))
-	}
-	assertClaudeCodeCurrentDateBlock(t, content[0])
-	assertEphemeralUserTextBlock(t, content[1], "search", "1h")
-	if got := ojson.GetBytes(upstreamBody, "messages.#").Int(); got != 2 {
-		t.Fatalf("Messages count = %d, want user and relocated system turns", got)
-	}
-	assertClaudeMidConversationSystemMessage(t, upstreamBody, 1, "messages-system-prompt", "1h")
+	// A single-turn request must not end with the relocated system turn.
+	assertClaudeLegacySystemReminderLayout(t, upstreamBody, "messages-system-prompt", "search", "1h")
 }
 
 func TestClaudeExecutor_ExecuteStreamOAuthCustomToolMCPAliasRoundTrip(t *testing.T) {
@@ -9037,19 +9074,8 @@ func TestClaudeExecutor_ExecuteStreamOAuthCustomToolMCPAliasRoundTrip(t *testing
 	if got := ojson.GetBytes(upstreamBody, "system.1.text").String(); got != claudeCodeCLIIdentity {
 		t.Fatalf("streaming system.1.text = %q, want official CLI identity", got)
 	}
-	if got := ojson.GetBytes(upstreamBody, "system.#").Int(); got != 2 {
-		t.Fatalf("streaming top-level system block count = %d, want 2 Claude Code blocks", got)
-	}
-	content := ojson.GetBytes(upstreamBody, "messages.0.content").Array()
-	if len(content) != 2 {
-		t.Fatalf("streaming first user content has %d blocks, want currentDate and user text", len(content))
-	}
-	assertClaudeCodeCurrentDateBlock(t, content[0])
-	assertEphemeralUserTextBlock(t, content[1], "fetch", "1h")
-	if got := ojson.GetBytes(upstreamBody, "messages.#").Int(); got != 2 {
-		t.Fatalf("streaming message count = %d, want user and relocated system turns", got)
-	}
-	assertClaudeMidConversationSystemMessage(t, upstreamBody, 1, "stream-system-prompt", "1h")
+	// A single-turn request must not end with the relocated system turn.
+	assertClaudeLegacySystemReminderLayout(t, upstreamBody, "stream-system-prompt", "fetch", "1h")
 	assertClaudeCredentialIdentity(t, upstreamBody, upstreamHeaders, deviceIDs, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
 	if !strings.Contains(downstream.String(), `"name":"fetch_url"`) {
 		t.Fatalf("downstream stream did not restore fetch_url: %s", downstream.String())

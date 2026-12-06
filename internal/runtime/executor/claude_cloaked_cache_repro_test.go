@@ -784,11 +784,16 @@ func TestClaudeCloakedTopLevelCacheControl_Issue7366(t *testing.T) {
 		if got := ojson.GetBytes(seenBody, "system.1.cache_control.ttl").String(); got != "1h" {
 			t.Fatalf("system.1.cache_control.ttl = %q, want 1h: %s", got, seenBody)
 		}
-		if got := ojson.GetBytes(seenBody, "messages.0.content.1.cache_control.ttl").String(); got != "1h" {
-			t.Fatalf("messages.0.content.1.cache_control.ttl = %q, want 1h: %s", got, seenBody)
+		// Single turn: the caller prompt is a <system-reminder> (no breakpoint)
+		// ahead of the user text, so the user text carries the last breakpoint.
+		if got := ojson.GetBytes(seenBody, "messages.#").Int(); got != 1 {
+			t.Fatalf("message count = %d, want 1 without a trailing system turn: %s", got, seenBody)
 		}
-		if got := ojson.GetBytes(seenBody, "messages.1.content.0.cache_control.ttl").String(); got != "1h" {
-			t.Fatalf("messages.1.content.0.cache_control.ttl = %q, want 1h: %s", got, seenBody)
+		if got := ojson.GetBytes(seenBody, "messages.0.content.1.text").String(); got != claudeCallerSystemReminder("You are a helpful assistant.") {
+			t.Fatalf("messages.0.content.1.text = %q, want caller reminder: %s", got, seenBody)
+		}
+		if got := ojson.GetBytes(seenBody, "messages.0.content.2.cache_control.ttl").String(); got != "1h" {
+			t.Fatalf("messages.0.content.2.cache_control.ttl = %q, want 1h: %s", got, seenBody)
 		}
 	})
 
