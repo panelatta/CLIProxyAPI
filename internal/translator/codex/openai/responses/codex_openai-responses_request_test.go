@@ -458,6 +458,93 @@ func TestConvertOpenAIResponsesRequestToCodexReusesNormalizedPayloadWithSources(
 	}
 }
 
+func TestConvertOpenAIResponsesRequestToCodex_PreservesVerifiedCodexIncludes(t *testing.T) {
+	tests := []struct {
+		name        string
+		includeJSON string
+		want        []string
+	}{
+		{
+			name:        "web search results alone",
+			includeJSON: `["web_search_call.results"]`,
+			want:        []string{"reasoning.encrypted_content", "web_search_call.results"},
+		},
+		{
+			name:        "output encrypted content alone",
+			includeJSON: `["output.encrypted_content"]`,
+			want:        []string{"reasoning.encrypted_content", "output.encrypted_content"},
+		},
+		{
+			name:        "all verified codex includes reordered and duplicated",
+			includeJSON: `["output.encrypted_content","web_search_call.results","web_search_call.action.sources","web_search_call.results","reasoning.encrypted_content","output.encrypted_content"]`,
+			want:        []string{"reasoning.encrypted_content", "web_search_call.action.sources", "web_search_call.results", "output.encrypted_content"},
+		},
+		{
+			name:        "filters platform-only and unknown entries alongside verified codex includes",
+			includeJSON: `["file_search_call.results","web_search_call.results","web_search_call.action.sources","message.input_image.image_url","computer_call_output.output.image_url","code_interpreter_call.outputs","reasoning.encrypted_content","message.output_text.logprobs","output.encrypted_content","unknown.custom.field",42,null]`,
+			want:        []string{"reasoning.encrypted_content", "web_search_call.action.sources", "web_search_call.results", "output.encrypted_content"},
+		},
+	}
+
+	for _, stream := range []bool{false, true} {
+		for _, tt := range tests {
+			t.Run(fmt.Sprintf("stream_%v/%s", stream, tt.name), func(t *testing.T) {
+				inputDoc := ojson.NewDocString(`{"model":"gpt-6-luna","input":[{"type":"message","role":"user","content":"hi"}]}`)
+				if errSet := inputDoc.SetRawBytes("include", []byte(tt.includeJSON)); errSet != nil {
+					t.Fatalf("setting include: %v", errSet)
+				}
+				inputJSON := inputDoc.Bytes()
+
+				before := string(inputJSON)
+				output, errConvert := ConvertOpenAIResponsesRequestToCodex("gpt-6-luna", inputJSON, stream)
+				if errConvert != nil {
+					t.Fatalf("ConvertOpenAIResponsesRequestToCodex() error = %v", errConvert)
+				}
+				if string(inputJSON) != before {
+					t.Fatalf("caller input changed:\n got: %s\nwant: %s", inputJSON, before)
+				}
+				got := ojson.GetBytesNoCopy(output, "include").Array()
+				wantInclude := withLocalSourcesInclude(tt.want)
+				if len(got) != len(wantInclude) {
+					t.Fatalf("include = %s, want %v", ojson.GetBytesNoCopy(output, "include").Raw, wantInclude)
+				}
+				for i, want := range wantInclude {
+					if got[i].Type != ojson.String || got[i].String() != want {
+						t.Fatalf("include[%d] = %s, want %q; include = %s", i, got[i].Raw, want, ojson.GetBytesNoCopy(output, "include").Raw)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestConvertOpenAIResponsesRequestToCodexReusesNormalizedPayloadWithCodexIncludes(t *testing.T) {
+	for _, includeJSON := range []string{
+		`["reasoning.encrypted_content","web_search_call.results"]`,
+		`["reasoning.encrypted_content","output.encrypted_content"]`,
+		`["reasoning.encrypted_content","web_search_call.action.sources","web_search_call.results"]`,
+		`["reasoning.encrypted_content","web_search_call.action.sources","web_search_call.results","output.encrypted_content"]`,
+		`[ "reasoning.encrypted_content" , "web_search_call.results" , "output.encrypted_content" ]`,
+	} {
+		if !strings.Contains(includeJSON, "web_search_call.action.sources") {
+			// The local extension adds web search sources, so these payloads are rewritten.
+			continue
+		}
+		inputJSON := []byte(`{"model":"gpt-6-luna","stream":true,"store":false,"parallel_tool_calls":true,"include":` + includeJSON + `,"service_tier":"priority","input":[{"type":"message","role":"user","content":"hello"}]}`)
+
+		output, errConvert := ConvertOpenAIResponsesRequestToCodex("gpt-6-luna", inputJSON, true)
+		if errConvert != nil {
+			t.Fatalf("ConvertOpenAIResponsesRequestToCodex() error = %v", errConvert)
+		}
+		if &output[0] != &inputJSON[0] {
+			t.Fatalf("normalized request payload with include %s was copied", includeJSON)
+		}
+		if string(output) != string(inputJSON) {
+			t.Fatalf("normalized request changed:\n got: %s\nwant: %s", output, inputJSON)
+		}
+	}
+}
+
 func TestConvertOpenAIResponsesRequestToCodex_FiltersPromptCacheRetention(t *testing.T) {
 	inputJSON := []byte(`{
 		"model": "gpt-5.6-terra",
@@ -1267,4 +1354,23 @@ func TestConvertOpenAIResponsesRequestToCodexSanitizesOrphanToolOutputs(t *testi
 	if got := input[8].Get("call_id").String(); got != "call_pair" {
 		t.Fatalf("input[8].call_id = %q, want %q", got, "call_pair")
 	}
+}
+
+// withLocalSourcesInclude mirrors the local extension that always requests
+// web_search_call.action.sources right after reasoning.encrypted_content.
+func withLocalSourcesInclude(want []string) []string {
+	if len(want) == 0 || want[0] != "reasoning.encrypted_content" {
+		return want
+	}
+	for _, value := range want {
+		switch value {
+		case "web_search_call.action.sources":
+			return want
+		case "reasoning.encrypted_content", "web_search_call.results", "output.encrypted_content":
+		default:
+			// Lists outside the canonical Codex set are passed through untouched.
+			return want
+		}
+	}
+	return append([]string{want[0], "web_search_call.action.sources"}, want[1:]...)
 }

@@ -110,6 +110,11 @@ func (e *XAIExecutor) prepareResponsesRequestTo(ctx context.Context, req cliprox
 }
 
 func (e *XAIExecutor) prepareResponsesRequestToDoc(ctx context.Context, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, stream bool, to sdktranslator.Format) (*xaiPreparedRequest, error) {
+	if opts.CompactionHooks != nil && opts.CompactionHooks.Expand != nil {
+		if errExpand := helps.ExpandRecognizedResponsesCompactionCapsulesWithContext(ctx, &req, &opts, e.Identifier()); errExpand != nil {
+			return nil, compactionExpandError(errExpand)
+		}
+	}
 	baseModel := thinking.ParseSuffix(req.Model).ModelName
 	from := opts.SourceFormat
 	responseFormat := cliproxyexecutor.ResponseFormatOrSource(opts)
@@ -124,6 +129,9 @@ func (e *XAIExecutor) prepareResponsesRequestToDoc(ctx context.Context, req clip
 	helps.SetStringIfDifferentDoc(origDoc, "model", baseModel)
 	preserveXAIResponsesOutputControlsDoc(origDoc, originalPayload, from)
 	preserveXAIResponsesIncludesDoc(origDoc, originalPayload, from)
+	if to == sdktranslator.FormatCodex && sourceFormatEqual(from, sdktranslator.FormatOpenAIResponse) {
+		helps.StripResponsesIncludeValuesDoc(origDoc, "output.encrypted_content", "web_search_call.results")
+	}
 	originalTranslated = origDoc.Bytes()
 
 	body, updatesChanged, err := helps.TranslateRequestWithAPIKeyModelCompatibilityAndUpdateIntentForExecutor(ctx, opts.Headers, e.cfg, e.Identifier(), from, to, targetModel, bytes.Clone(req.Payload), stream, helps.APIKeyModelIsCompat(req))
@@ -134,6 +142,9 @@ func (e *XAIExecutor) prepareResponsesRequestToDoc(ctx context.Context, req clip
 	helps.SetStringIfDifferentDoc(doc, "model", baseModel)
 	preserveXAIResponsesOutputControlsDoc(doc, req.Payload, from)
 	preserveXAIResponsesIncludesDoc(doc, req.Payload, from)
+	if to == sdktranslator.FormatCodex && sourceFormatEqual(from, sdktranslator.FormatOpenAIResponse) {
+		helps.StripResponsesIncludeValuesDoc(doc, "output.encrypted_content", "web_search_call.results")
+	}
 
 	if err = helps.ApplyRequestThinkingDoc(doc, req, opts, from.String(), e.Identifier(), e.Identifier(), updatesChanged); err != nil {
 		return nil, err
@@ -1245,11 +1256,23 @@ func preserveXAIResponsesIncludes(body, source []byte, from sdktranslator.Format
 func preserveXAIResponsesIncludesDoc(doc *ojson.Doc, source []byte, from sdktranslator.Format) {
 	if from == sdktranslator.FormatOpenAIResponse {
 		includes := ojson.GetBytes(source, "include")
-		if includes.Exists() {
-			_ = doc.SetRawBytes("include", []byte(includes.Raw))
-		} else {
+		if !includes.IsArray() {
 			_ = doc.Delete("include")
+			return
 		}
+		// Keep the caller's own include list (no forced web search sources),
+		// limited to values the Responses translators know how to forward.
+		kept := make([]json.RawMessage, 0, len(includes.Array()))
+		for _, include := range includes.Array() {
+			if include.Type != ojson.String {
+				continue
+			}
+			switch include.String() {
+			case "reasoning.encrypted_content", "web_search_call.action.sources", "web_search_call.results", "output.encrypted_content":
+				kept = append(kept, json.RawMessage(include.Raw))
+			}
+		}
+		_ = doc.Set("include", kept)
 		return
 	}
 	includes := doc.Get("include")

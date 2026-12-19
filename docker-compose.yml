@@ -6,6 +6,7 @@ services:
     #   - .env
     environment:
       DEPLOY: ${DEPLOY:-}
+      TZ: ${TZ:-Asia/Shanghai}
     ports:
       - "127.0.0.1:8317:8317"
       - "127.0.0.1:8085:8085"

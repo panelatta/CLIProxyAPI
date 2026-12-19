@@ -109,7 +109,7 @@ func (h *OpenAIFilesAPIHandler) Get(c *gin.Context) {
 		return
 	}
 
-	record, err := h.UploadedFileStore.GetMetadata(c.Param("id"))
+	record, err := h.UploadedFileStore.GetMetadata(fileIDParam(c))
 	if err != nil {
 		writeOpenAIRequestError(c, statusForFileLookupError(err), messageForFileLookupError(err))
 		return
@@ -124,7 +124,7 @@ func (h *OpenAIFilesAPIHandler) Delete(c *gin.Context) {
 		return
 	}
 
-	id := strings.TrimSpace(c.Param("id"))
+	id := strings.TrimSpace(fileIDParam(c))
 	if _, err := h.UploadedFileStore.GetMetadata(id); err != nil {
 		writeOpenAIRequestError(c, statusForFileLookupError(err), messageForFileLookupError(err))
 		return
