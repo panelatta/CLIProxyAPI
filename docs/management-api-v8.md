@@ -407,3 +407,8 @@ Client keys under `access.api-keys` accept strings or objects containing `api-ke
 metadata and model policy across v8 configuration reads, edits, and migration.
 A key with `force-model` gets `force_model_not_applicable` for requests whose
 model cannot be replaced.
+
+Keys also accept `allowed-upstreams`, and every `api-keys` group accepts
+`upstream-id`; see [upstream isolation](upstream-isolation.md). V0 setters restore
+these two fields when a client omits them, so they can be removed only through
+`/v8/management/config` or the configuration file.

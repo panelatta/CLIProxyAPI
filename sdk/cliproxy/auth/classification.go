@@ -24,6 +24,7 @@ const (
 	AttributeRuntimeOnly                 = "runtime_only"
 	AttributeSource                      = "source"
 	AttributeSourceBackend               = "source_backend"
+	AttributeUpstreamID                  = "upstream_id"
 	AttributeWeight                      = "weight"
 )
 

@@ -1137,6 +1137,9 @@ type ClaudeKey struct {
 	// APIKey is the authentication key for accessing Claude API services.
 	APIKey string `yaml:"api-key" json:"api-key"`
 
+	// UpstreamID assigns this credential to an isolated upstream; see docs/upstream-isolation.md.
+	UpstreamID string `yaml:"upstream-id,omitempty" json:"upstream-id,omitempty"`
+
 	// Priority controls selection preference when multiple credentials match.
 	// Higher values are preferred; defaults to 0.
 	Priority int `yaml:"priority,omitempty" json:"priority,omitempty"`
@@ -1261,6 +1264,9 @@ func (m ClaudeModel) GetThinking() *registry.ThinkingSupport { return m.Thinking
 type CodexKey struct {
 	// APIKey is the authentication key for accessing Codex API services.
 	APIKey string `yaml:"api-key" json:"api-key"`
+
+	// UpstreamID assigns this credential to an isolated upstream; see docs/upstream-isolation.md.
+	UpstreamID string `yaml:"upstream-id,omitempty" json:"upstream-id,omitempty"`
 
 	// Priority controls selection preference when multiple credentials match.
 	// Higher values are preferred; defaults to 0.
@@ -1393,6 +1399,9 @@ type GeminiKey struct {
 	// APIKey is the authentication key for accessing Gemini API services.
 	APIKey string `yaml:"api-key" json:"api-key"`
 
+	// UpstreamID assigns this credential to an isolated upstream; see docs/upstream-isolation.md.
+	UpstreamID string `yaml:"upstream-id,omitempty" json:"upstream-id,omitempty"`
+
 	// Priority controls selection preference when multiple credentials match.
 	// Higher values are preferred; defaults to 0.
 	Priority int `yaml:"priority,omitempty" json:"priority,omitempty"`
@@ -1490,6 +1499,9 @@ func (m GeminiModel) GetThinking() *registry.ThinkingSupport { return m.Thinking
 type OpenAICompatibility struct {
 	// Name is the identifier for this OpenAI compatibility configuration.
 	Name string `yaml:"name" json:"name"`
+
+	// UpstreamID assigns this credential to an isolated upstream; see docs/upstream-isolation.md.
+	UpstreamID string `yaml:"upstream-id,omitempty" json:"upstream-id,omitempty"`
 
 	// Priority controls selection preference when multiple providers or credentials match.
 	// Higher values are preferred; defaults to 0.

@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -18,6 +19,9 @@ type AccessAPIKeyEntry struct {
 	Disabled   bool   `yaml:"disabled,omitempty" json:"disabled,omitempty"`
 	// AllowedProviders limits upstream channels. An empty list allows all channels.
 	AllowedProviders []string `yaml:"allowed-providers,omitempty" json:"allowed-providers,omitempty"`
+	// AllowedUpstreams lists the upstream-id values this key may use, the one that
+	// serves the plain /v1 paths first. Nil means the shared pool only.
+	AllowedUpstreams []string `yaml:"allowed-upstreams,omitempty" json:"allowed-upstreams,omitempty"`
 }
 
 func normalizeAccessAPIKeyEntry(entry AccessAPIKeyEntry) AccessAPIKeyEntry {
@@ -27,6 +31,7 @@ func normalizeAccessAPIKeyEntry(entry AccessAPIKeyEntry) AccessAPIKeyEntry {
 		ForceModel:       strings.TrimSpace(entry.ForceModel),
 		Disabled:         entry.Disabled,
 		AllowedProviders: normalizeAllowedProviders(entry.AllowedProviders),
+		AllowedUpstreams: normalizeAllowedUpstreams(entry.AllowedUpstreams),
 	}
 }
 
@@ -61,6 +66,7 @@ func AccessAPIKeyEntriesForKeys(keys []string, existing []AccessAPIKeyEntry) []A
 	forceModelsByKey := make(map[string]string, len(existing))
 	disabledByKey := make(map[string]bool, len(existing))
 	providersByKey := make(map[string][]string, len(existing))
+	upstreamsByKey := make(map[string][]string, len(existing))
 	for _, entry := range existing {
 		entry = normalizeAccessAPIKeyEntry(entry)
 		if entry.APIKey == "" {
@@ -85,6 +91,7 @@ func AccessAPIKeyEntriesForKeys(keys []string, existing []AccessAPIKeyEntry) []A
 				providersByKey[entry.APIKey] = entry.AllowedProviders
 			}
 		}
+		upstreamsByKey[entry.APIKey] = mergeAllowedUpstreams(upstreamsByKey[entry.APIKey], entry.AllowedUpstreams)
 		disabledByKey[entry.APIKey] = disabledByKey[entry.APIKey] || entry.Disabled
 		if entry.Name != "" {
 			if _, ok := namesByKey[entry.APIKey]; !ok {
@@ -119,7 +126,7 @@ func AccessAPIKeyEntriesForKeys(keys []string, existing []AccessAPIKeyEntry) []A
 		if forceModel == "" {
 			forceModel = forceModelsByKey[key]
 		}
-		out = append(out, AccessAPIKeyEntry{APIKey: key, Name: name, ForceModel: forceModel, Disabled: disabledByKey[key], AllowedProviders: append([]string(nil), providersByKey[key]...)})
+		out = append(out, AccessAPIKeyEntry{APIKey: key, Name: name, ForceModel: forceModel, Disabled: disabledByKey[key], AllowedProviders: append([]string(nil), providersByKey[key]...), AllowedUpstreams: slices.Clone(upstreamsByKey[key])})
 	}
 	return out
 }
@@ -185,7 +192,7 @@ func decodeConfigYAML(data []byte, cfg *Config) error {
 
 func accessAPIKeyEntriesNeedObjectYAML(entries []AccessAPIKeyEntry) bool {
 	for _, entry := range entries {
-		if strings.TrimSpace(entry.Name) != "" || strings.TrimSpace(entry.ForceModel) != "" || entry.Disabled || len(entry.AllowedProviders) > 0 {
+		if strings.TrimSpace(entry.Name) != "" || strings.TrimSpace(entry.ForceModel) != "" || entry.Disabled || len(entry.AllowedProviders) > 0 || entry.AllowedUpstreams != nil {
 			return true
 		}
 	}
@@ -224,12 +231,18 @@ func buildAPIKeysYAMLNode(keys []string, entries []AccessAPIKeyEntry) *yaml.Node
 				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: entry.ForceModel},
 			)
 		}
-		if len(entry.AllowedProviders) > 0 {
-			allowed := &yaml.Node{Kind: yaml.SequenceNode}
-			for _, provider := range entry.AllowedProviders {
-				allowed.Content = append(allowed.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: provider})
+		for _, list := range []struct {
+			name   string
+			values []string
+		}{{"allowed-providers", entry.AllowedProviders}, {"allowed-upstreams", entry.AllowedUpstreams}} {
+			if len(list.values) == 0 {
+				continue
 			}
-			item.Content = append(item.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "allowed-providers"}, allowed)
+			allowed := &yaml.Node{Kind: yaml.SequenceNode}
+			for _, value := range list.values {
+				allowed.Content = append(allowed.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value})
+			}
+			item.Content = append(item.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: list.name}, allowed)
 		}
 		if entry.Disabled {
 			item.Content = append(item.Content,

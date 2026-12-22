@@ -420,6 +420,9 @@ func (m *Manager) ResponsesHTTPRequest(ctx context.Context, auth *Auth, response
 	if _, errPolicy := m.AccessPolicy(ctx).Filter([]string{providerKey}); errPolicy != nil {
 		return nil, errPolicy
 	}
+	if errUpstream := m.authorizeUpstream(ctx, auth); errUpstream != nil {
+		return nil, errUpstream
+	}
 	exec := m.executorFor(providerKey)
 	if exec == nil {
 		return nil, &Error{Code: "provider_not_found", Message: "executor not registered for provider: " + providerKey}

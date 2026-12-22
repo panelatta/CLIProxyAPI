@@ -38,13 +38,19 @@ func Principal(ctx context.Context) string {
 }
 
 // Policy retains each matching entry so duplicate key definitions cannot broaden access.
-type Policy struct{ restrictions [][]string }
+type Policy struct {
+	restrictions [][]string
+	// upstreams is nil for the shared pool only; route is the upstream named by the path.
+	upstreams []string
+	route     string
+}
 
 func ForKey(cfg *config.SDKConfig, key string) Policy {
 	p := Policy{}
 	if cfg == nil || key == "" {
 		return p
 	}
+	p.upstreams = cfg.AllowedUpstreamsForKey(key)
 	for _, entry := range cfg.APIKeyEntries {
 		if strings.TrimSpace(entry.APIKey) != key {
 			continue
@@ -87,7 +93,7 @@ func ForRequest(cfg *config.SDKConfig, ctx context.Context) Policy {
 			return Policy{restrictions: [][]string{{}}}
 		}
 	}
-	policy := ForKey(cfg, key)
+	policy := ForKey(cfg, key).WithRoute(Route(ctx))
 	if policy.Restricted() && ctx != nil {
 		if c, ok := ctx.Value("gin").(interface{ Set(string, any) }); ok {
 			c.Set("accessProductsRestricted", true)
@@ -96,7 +102,12 @@ func ForRequest(cfg *config.SDKConfig, ctx context.Context) Policy {
 	return policy
 }
 
-func (p Policy) Restricted() bool { return len(p.restrictions) > 0 }
+// Restricted reports whether the request is limited to some providers or to an
+// isolated upstream.
+func (p Policy) Restricted() bool {
+	upstream, ok := p.Upstream()
+	return len(p.restrictions) > 0 || !ok || upstream != config.DefaultUpstreamID
+}
 
 func (p Policy) Allows(provider string) bool {
 	provider = strings.ToLower(strings.TrimSpace(provider))
@@ -117,6 +128,9 @@ func (p Policy) Allows(provider string) bool {
 }
 
 func (p Policy) Filter(providers []string) ([]string, error) {
+	if _, ok := p.Upstream(); !ok {
+		return nil, DeniedError{Upstream: true}
+	}
 	if !p.Restricted() {
 		return providers, nil
 	}
@@ -132,9 +146,14 @@ func (p Policy) Filter(providers []string) ([]string, error) {
 	return filtered, nil
 }
 
-type DeniedError struct{}
+// DeniedError reports a request outside the key's policy. Upstream marks one that
+// asked for an upstream the key may not use.
+type DeniedError struct{ Upstream bool }
 
-func (DeniedError) Error() string {
+func (e DeniedError) Error() string {
+	if e.Upstream {
+		return `{"error":{"message":"This API key is not allowed to use the requested upstream","type":"permission_error","code":"upstream_not_allowed"}}`
+	}
 	return `{"error":{"message":"This API key is not allowed to access the requested product channel","type":"permission_error","code":"product_not_allowed"}}`
 }
 func (DeniedError) StatusCode() int { return 403 }
@@ -143,7 +162,7 @@ func (DeniedError) StatusCode() int { return 403 }
 // provider-specific APIs before they can allocate sessions or proxy requests.
 // Unknown extension routes fail closed for restricted clients.
 func (p Policy) AllowsEndpoint(path string) bool {
-	if !p.Restricted() {
+	if len(p.restrictions) == 0 {
 		return true
 	}
 	switch path {

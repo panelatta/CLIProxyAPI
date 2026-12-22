@@ -245,6 +245,7 @@ func (m *Manager) setConfigSnapshotLocked(cfg *internalconfig.Config) bool {
 	if homeSessionAliasTTL(previousCfg) != homeSessionAliasTTL(cfg) {
 		m.homeSessionAliases.clear()
 	}
+	logUpstreamIsolation(previousCfg, cfg)
 	m.runtimeConfig.Store(cfg)
 	if skipAntigravityTOSRefreshEnabled(previousCfg) != skipAntigravityTOSRefreshEnabled(cfg) || RefreshPolicyForConfig(previousCfg) != RefreshPolicyForConfig(cfg) {
 		m.rescheduleAntigravityRefreshLoop()

@@ -540,8 +540,8 @@ func accessAuthMiddleware(manager *sdkaccess.Manager, realtimeError bool) gin.Ha
 		}
 
 		closeUnconsumedRequestOnAbort(c)
-		if err.Code == "product_not_allowed" {
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": gin.H{"message": err.Message, "type": "permission_error", "code": "product_not_allowed"}})
+		if err.Code == "product_not_allowed" || err.Code == "upstream_not_allowed" {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": gin.H{"message": err.Message, "type": "permission_error", "code": err.Code}})
 			return
 		}
 		statusCode := err.HTTPStatusCode()

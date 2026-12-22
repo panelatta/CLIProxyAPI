@@ -1125,6 +1125,9 @@ func (m *Manager) pickHomeDispatchSelection(ctx context.Context, model string, o
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if errUpstream := authorizeHomeUpstream(ctx); errUpstream != nil {
+		return nil, errUpstream
+	}
 
 	requestedModel := strings.TrimSpace(model)
 	if requestedModel == "" {

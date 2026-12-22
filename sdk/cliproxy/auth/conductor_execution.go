@@ -450,6 +450,9 @@ func isOpenAIImageExecutionOptions(opts cliproxyexecutor.Options) bool {
 }
 
 func (m *Manager) withCodexClientRequest(ctx context.Context, isImage bool, checkGinOnAttach bool, clientHeaders ...http.Header) context.Context {
+	// Every execution and selection entry point passes through here. One that does
+	// not is refused by upstreamScopeFromContext instead of using the shared pool.
+	ctx = m.withUpstreamScope(ctx)
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1911,7 +1914,7 @@ func unwrapBootstrapSyncError(err error) error {
 	return nil
 }
 
-func (m *Manager) pickNextMixedWithLazyDiscovery(ctx context.Context, providers []string, routeModel string, pickOpts cliproxyexecutor.Options, tried map[string]struct{}) (*Auth, ProviderExecutor, string, error) {
+func (m *Manager) discoverNextMixed(ctx context.Context, providers []string, routeModel string, pickOpts cliproxyexecutor.Options, tried map[string]struct{}) (*Auth, ProviderExecutor, string, error) {
 	if committedID := committedAntigravityCredentialID(ctx); committedID != "" {
 		if pinned := pinnedAuthIDFromMetadata(pickOpts.Metadata); pinned != "" && pinned != committedID {
 			return nil, nil, "", antigravityCredentialReplayError()
@@ -4683,6 +4686,9 @@ func (m *Manager) PrepareHttpRequest(ctx context.Context, auth *Auth, req *http.
 	if _, errPolicy := m.AccessPolicy(ctx).Filter([]string{providerKey}); errPolicy != nil {
 		return errPolicy
 	}
+	if errUpstream := m.authorizeUpstream(ctx, auth); errUpstream != nil {
+		return errUpstream
+	}
 	exec := m.executorFor(providerKey)
 	if exec == nil {
 		return &Error{Code: "provider_not_found", Message: "executor not registered for provider: " + providerKey}
@@ -4737,6 +4743,9 @@ func (m *Manager) HttpRequest(ctx context.Context, auth *Auth, req *http.Request
 	}
 	if _, errPolicy := m.AccessPolicy(ctx).Filter([]string{providerKey}); errPolicy != nil {
 		return nil, errPolicy
+	}
+	if errUpstream := m.authorizeUpstream(ctx, auth); errUpstream != nil {
+		return nil, errUpstream
 	}
 	exec := m.executorFor(providerKey)
 	if exec == nil {

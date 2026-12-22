@@ -148,6 +148,7 @@ type authSelectionEligibility struct {
 	disallowFreeAuth          bool
 	requireImageGeneration    bool
 	globalImageGenDisabledAll bool
+	upstream                  upstreamScope
 }
 
 func withRequiredAuthKind(ctx context.Context, requiredKind string) context.Context {
@@ -206,6 +207,7 @@ func authSelectionEligibilityForRequest(ctx context.Context, opts cliproxyexecut
 		disallowFreeAuth:          disallowFreeAuthFromMetadata(opts.Metadata),
 		requireImageGeneration:    requireImageGenerationFromMetadata(opts.Metadata),
 		globalImageGenDisabledAll: globalDisableImageGenerationAllFromMetadata(opts.Metadata),
+		upstream:                  upstreamScopeFromContext(ctx),
 	}
 	if ctx != nil {
 		eligibility.requiredKind, _ = ctx.Value(requiredAuthKindContextKey{}).(string)
@@ -225,7 +227,7 @@ func (e authSelectionEligibility) disallowsForImageGeneration(auth *Auth) bool {
 }
 
 func (e authSelectionEligibility) allows(auth *Auth, model string) bool {
-	if auth == nil {
+	if auth == nil || !e.upstream.allows(auth) {
 		return false
 	}
 	if e.requiredKind != "" && auth.AuthKind() != e.requiredKind {
@@ -3207,6 +3209,7 @@ func (m *Manager) HasAlternativeTargetForModel(ctx context.Context, providers []
 	if m == nil {
 		return false
 	}
+	ctx = m.withUpstreamScope(ctx)
 	excludedAuthID = strings.TrimSpace(excludedAuthID)
 	opts = ensureRequestedModelMetadata(opts, model)
 	if m.HomeEnabled() {

@@ -114,6 +114,16 @@ func (s *ConfigSynthesizer) ConfigCredentials(ctx *SynthesisContext) ([]ConfigCr
 	// Vertex-compat
 	out = append(out, s.synthesizeVertexCompat(ctx)...)
 
+	upstreamIDs := ctx.Config.UpstreamIDs()
+	for _, row := range out {
+		family := row.Family
+		if family == constant.GeminiInteractions {
+			family = "interactions"
+		}
+		if id := upstreamIDs[family][row.Index]; id != "" {
+			row.Auth.Attributes[coreauth.AttributeUpstreamID] = id
+		}
+	}
 	return out, nil
 }
 

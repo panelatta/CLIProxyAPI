@@ -434,6 +434,7 @@ var sharedKeyFields = map[string]bool{
 	// connection-pool follows proxy-url: a group-level default that each key may
 	// override, so an operator can pool one provider without touching the others.
 	"connection-pool": true,
+	"upstream-id":     true,
 }
 
 // IsAllowedV8GroupField identifies inheritable provider defaults.

@@ -29,9 +29,11 @@ func (h *BaseAPIHandler) pluginAccessPolicyError(ctx context.Context) *interface
 func (h *BaseAPIHandler) filterAccessModelList(c *gin.Context, body []byte) ([]byte, error) {
 	ctx := context.WithValue(context.Background(), "gin", c)
 	policy := h.requestAccessPolicy(ctx)
-	if !policy.Restricted() {
+	published := h.AuthManager.UpstreamModelFilter(ctx)
+	if !policy.Restricted() && published == nil {
 		return body, nil
 	}
+	removed := false
 	var payload map[string]json.RawMessage
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return nil, err
@@ -57,10 +59,16 @@ func (h *BaseAPIHandler) filterAccessModelList(c *gin.Context, body []byte) ([]b
 				}
 			}
 			id = claudemodels.ResolveClaudeModelIDPrefix(strings.TrimPrefix(id, "models/"))
-			if _, err := policy.Filter(util.GetProviderName(id)); err == nil {
+			if policy.Restricted() {
+				if _, err := policy.Filter(util.GetProviderName(id)); err != nil {
+					continue
+				}
+			}
+			if published == nil || published(id) {
 				filtered = append(filtered, model)
 			}
 		}
+		removed = removed || len(filtered) != len(models)
 		encoded, err := json.Marshal(filtered)
 		if err != nil {
 			return nil, err
@@ -74,6 +82,9 @@ func (h *BaseAPIHandler) filterAccessModelList(c *gin.Context, body []byte) ([]b
 				payload["last_id"] = filtered[len(filtered)-1]["id"]
 			}
 		}
+	}
+	if !policy.Restricted() && !removed {
+		return body, nil
 	}
 	return json.Marshal(payload)
 }

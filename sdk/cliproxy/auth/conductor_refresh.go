@@ -1978,7 +1978,8 @@ func (m *Manager) EnsureLazyAntigravityCatalog(ctx context.Context, model string
 	if m == nil || ctx == nil || ctx.Err() != nil {
 		return
 	}
-	if !m.lazyAntigravityCatalogEnabled() {
+	// Discovery uses shared credentials, so a request for another upstream must not start it.
+	if !m.lazyAntigravityCatalogEnabled() || m.resolveUpstreamScope(ctx).isolated() {
 		return
 	}
 	m.mu.RLock()

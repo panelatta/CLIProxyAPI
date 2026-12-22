@@ -165,8 +165,14 @@ access:
   # routed channel, including aliases, streams and WebSocket requests.
   # openai-compatibility permits all named OpenAI-compatible upstream groups.
   # Restricted keys cannot use plugin executor/unknown extension routes.
+  # allowed-upstreams selects isolated api-keys groups by their upstream-id. The
+  # first one serves the plain /v1 URLs; /u/<upstream-id>/v1/... selects another.
+  # Omit it to use only the shared pool. See docs/upstream-isolation.md.
+  #   - api-key: "your-deepseek-client-key"
+  #     allowed-upstreams: [deepseek]
   # API keys for authentication
-  # Object entries support name, force-model, allowed-providers, and disabled (default false).
+  # Object entries support name, force-model, allowed-providers, allowed-upstreams,
+  # and disabled (default false).
   # force-model replaces the model of every request made with the key, including
   # WebSocket turns. Requests it cannot be applied to are refused, e.g. multipart
   # forms, Gemini agents, and invalid JSON.
@@ -734,6 +740,10 @@ upstream:
 # BEGIN API KEY EXAMPLES
 
 # api-keys:
+#
+#   # Any group below accepts "upstream-id" to isolate it from the others. Once one
+#   # group uses it, groups without it are not used; "default" keeps a group shared.
+#   # See docs/upstream-isolation.md.
 #
 #   # Gemini API keys
 #

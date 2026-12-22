@@ -12,11 +12,19 @@ import (
 // SaveConfigPreserveComments writes the config back to YAML while preserving existing comments
 // and key ordering by loading the original file into a yaml.Node tree and updating values in-place.
 // Existing v8 documents are saved in the latest layout. Successful migration
-// also synchronizes cfg's OAuth scope for runtime snapshots.
+// also synchronizes cfg's OAuth scope for runtime snapshots. Upstream isolation
+// settings that cfg lacks are restored from the file; see PreserveUpstreamIsolation.
 func SaveConfigPreserveComments(configFile string, cfg *Config, migrateV8 ...bool) error {
 	var migrated *Config
 	var commented []ArchivedV8Section
 	err := withConfigFile(configFile, configWrite, func(file *lockedConfigFile) error {
+		previous, errParse := validateStartupConfig(file.snapshot.data, false)
+		if errParse == nil {
+			cfg.PreserveUpstreamIsolation(previous.cfg)
+		} else if mentionsUpstreamIsolation(file.snapshot.data) {
+			// Saving now could drop isolation settings that cannot be read back.
+			return errParse
+		}
 		data, cfgAfter, sections, errRender := renderConfigSave(file.snapshot.data, cfg, len(migrateV8) > 0 && migrateV8[0])
 		if errRender != nil {
 			return errRender
