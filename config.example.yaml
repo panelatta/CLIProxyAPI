@@ -167,6 +167,9 @@ access:
   # Restricted keys cannot use plugin executor/unknown extension routes.
   # API keys for authentication
   # Object entries support name, force-model, allowed-providers, and disabled (default false).
+  # force-model replaces the model of every request made with the key, including
+  # WebSocket turns. Requests it cannot be applied to are refused, e.g. multipart
+  # forms, Gemini agents, and invalid JSON.
   # Set disabled: true to reject a key temporarily while retaining its settings.
   # Example: {api-key: "client-key", name: "Laptop", disabled: true}
   api-keys:

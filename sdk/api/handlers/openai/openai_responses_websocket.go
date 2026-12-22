@@ -572,6 +572,8 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 	defer cancelSocket(nil)
 	c.Request = c.Request.WithContext(socketCtx)
 	upgradeRequest := c.Request.Clone(socketCtx)
+	// Captured before Home dispatch can replace userApiKey.
+	clientAPIKey := c.GetString("userApiKey")
 	upgradeScope := ""
 	if principal, ok := c.Get("userApiKey"); ok && principal != nil {
 		upgradeScope = session.CallerScope(fmt.Sprint(principal))
@@ -639,6 +641,8 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 	var clientDisconnected atomic.Bool
 	input, inputDone := readResponsesWebsocketInput(socketCtx, cancelSocket, conn, func(payload []byte) error {
 		return h.forwardResponsesWebsocketInterrupt(socketCtx, passthroughSessionID, payload)
+	}, func(payload []byte) ([]byte, error) {
+		return h.forceResponsesWebsocketModel(clientAPIKey, payload)
 	}, localInterrupt, writer, wsTimelineLog, &inputEpoch, &clientDisconnected)
 	var duplexInput <-chan cliproxyexecutor.WebsocketInput
 	if codexResponseSteering {

@@ -15,6 +15,7 @@ import (
 	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gorilla/websocket"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/accesspolicy"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
@@ -150,7 +151,7 @@ func (s *responsesLocalInterrupt) takeClaimed() []byte {
 // readResponsesWebsocketInput is the only downstream reader. Interrupts are
 // handled immediately so they are not queued behind an active response.
 // The bounded queue backpressures clients instead of retaining unlimited input.
-func readResponsesWebsocketInput(ctx context.Context, cancel context.CancelCauseFunc, conn *websocket.Conn, interrupt func([]byte) error, local *responsesLocalInterrupt, writer *responsesWebsocketWriter, timeline websocketTimelineAppender, epoch *atomic.Uint64, clientDisconnected *atomic.Bool) (<-chan cliproxyexecutor.WebsocketInput, <-chan struct{}) {
+func readResponsesWebsocketInput(ctx context.Context, cancel context.CancelCauseFunc, conn *websocket.Conn, interrupt func([]byte) error, forceModel func([]byte) ([]byte, error), local *responsesLocalInterrupt, writer *responsesWebsocketWriter, timeline websocketTimelineAppender, epoch *atomic.Uint64, clientDisconnected *atomic.Bool) (<-chan cliproxyexecutor.WebsocketInput, <-chan struct{}) {
 	input := make(chan cliproxyexecutor.WebsocketInput, 16)
 	done := make(chan struct{})
 	go func() {
@@ -168,6 +169,20 @@ func readResponsesWebsocketInput(ctx context.Context, cancel context.CancelCause
 			msgEpoch := epoch.Load()
 			if kind != websocket.TextMessage && kind != websocket.BinaryMessage {
 				continue
+			}
+			if forceModel != nil {
+				forced, errForce := forceModel(payload)
+				if errForce != nil {
+					if _, errWrite := writeResponsesWebsocketError(writer, nil, &interfaces.ErrorMessage{
+						StatusCode: http.StatusBadRequest,
+						Error:      errForce,
+					}); errWrite != nil {
+						cancel(errWrite)
+						return
+					}
+					continue
+				}
+				payload = forced
 			}
 			// Control frames bypass response.create normalization. The original
 			// response_id, mode, and extension fields must reach upstream unchanged.
@@ -205,6 +220,30 @@ func readResponsesWebsocketInput(ctx context.Context, cancel context.CancelCause
 		}
 	}()
 	return input, done
+}
+
+// forceResponsesWebsocketModel applies the force-model policy of key to one
+// client frame. It runs on the only downstream reader, so turns, prewarms and
+// frames forwarded to an active upstream socket are all covered, and it reads
+// the current config so a policy change reaches open connections.
+func (h *OpenAIResponsesAPIHandler) forceResponsesWebsocketModel(key string, payload []byte) ([]byte, error) {
+	if h == nil {
+		return payload, nil
+	}
+	model := accesspolicy.ForcedModel(h.CurrentConfig(), key)
+	if model == "" {
+		return payload, nil
+	}
+	forced, errForce := accesspolicy.ForceModel(payload, model)
+	if errForce != nil {
+		return nil, fmt.Errorf("cannot apply the forced model of this API key: %w", errForce)
+	}
+	eventType := strings.TrimSpace(ojson.GetBytes(payload, "type").String())
+	if eventType != wsRequestTypeCreate && eventType != wsRequestTypeAppend && !ojson.GetBytes(payload, "model").Exists() {
+		// Other events, e.g. response.steer, inherit the model of their response.
+		return payload, nil
+	}
+	return forced, nil
 }
 
 func appendResponsesInterruptDiagnostic(timeline websocketTimelineAppender, payload []byte, outcome string) {

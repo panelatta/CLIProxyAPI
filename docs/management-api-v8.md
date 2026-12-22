@@ -405,3 +405,5 @@ extensions retain their declared `/v0/management` routes.
 Client keys under `access.api-keys` accept strings or objects containing `api-key`,
 `name`, and optional `force-model`. The latter preserves this fork's per-client
 metadata and model policy across v8 configuration reads, edits, and migration.
+A key with `force-model` gets `force_model_not_applicable` for requests whose
+model cannot be replaced.
